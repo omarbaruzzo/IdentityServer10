@@ -19,7 +19,8 @@ using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
-using IdentityModel.Client;
+using Duende.IdentityModel;
+using Duende.IdentityModel.Client;
 using IdentityServer10;
 using IdentityServer10.Configuration;
 using IdentityServer10.Extensions;
@@ -329,6 +330,30 @@ public class IdentityServerPipeline
         object extra = null)
     {
         Parameters prms = extra is null ? null : Parameters.FromObject(extra);
+        if (responseType is null)
+        {
+            var values = new Parameters();
+            values.AddOptional(OidcConstants.AuthorizeRequest.ClientId, clientId);
+            values.AddOptional(OidcConstants.AuthorizeRequest.Scope, scope);
+            values.AddOptional(OidcConstants.AuthorizeRequest.RedirectUri, redirectUri);
+            values.AddOptional(OidcConstants.AuthorizeRequest.State, state);
+            values.AddOptional(OidcConstants.AuthorizeRequest.Nonce, nonce);
+            values.AddOptional(OidcConstants.AuthorizeRequest.LoginHint, loginHint);
+            values.AddOptional(OidcConstants.AuthorizeRequest.AcrValues, acrValues);
+            values.AddOptional(OidcConstants.AuthorizeRequest.ResponseMode, responseMode);
+            values.AddOptional(OidcConstants.AuthorizeRequest.CodeChallenge, codeChallenge);
+            values.AddOptional(OidcConstants.AuthorizeRequest.CodeChallengeMethod, codeChallengeMethod);
+            if (prms is not null)
+            {
+                foreach (var entry in prms)
+                {
+                    values.Add(entry.Key, entry.Value);
+                }
+            }
+
+            return new RequestUrl(AuthorizeEndpoint).Create(values);
+        }
+
         var url = new RequestUrl(AuthorizeEndpoint).CreateAuthorizeUrl(
             clientId: clientId,
             responseType: responseType,
