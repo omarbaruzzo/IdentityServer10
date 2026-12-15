@@ -364,9 +364,10 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
     public virtual async Task<IEnumerable<Models.JsonWebKey>> CreateJwkDocumentAsync()
     {
         var validationKeys = (await Keys.GetValidationKeysAsync()).ToList();
+        var signingCredentials = await Keys.GetAllSigningCredentialsAsync() ?? Enumerable.Empty<SigningCredentials>();
         var activeSigningKeyIds = new HashSet<string>(
-            (await Keys.GetAllSigningCredentialsAsync())
-                .Where(c => !string.IsNullOrEmpty(c.Kid))
+            signingCredentials
+                .Where(c => !string.IsNullOrEmpty(c?.Kid))
                 .Select(c => c.Kid),
             StringComparer.Ordinal);
 

@@ -214,6 +214,22 @@ public class DiscoveryResponseGeneratorTests
         result[0].n.Should().NotBeNullOrEmpty();
     }
 
+    [Fact]
+    public async Task CreateJwkDocumentAsync_with_null_signing_credential_entries_should_not_throw()
+    {
+        using var validRsa = RSA.Create(2048);
+        var validKey = new RsaSecurityKey(validRsa) { KeyId = "valid-key" };
+
+        var keys = new StubKeyMaterialService(
+            new[] { new SecurityKeyInfo { Key = validKey, SigningAlgorithm = "RS256" } },
+            new SigningCredentials[] { null });
+
+        var result = (await CreateGenerator(keys).CreateJwkDocumentAsync()).ToList();
+
+        result.Should().ContainSingle();
+        result[0].kid.Should().Be("valid-key");
+    }
+
     private class DefaultResourceOwnerPasswordValidator : IResourceOwnerPasswordValidator
     {
         public Task ValidateAsync(ResourceOwnerPasswordValidationContext context) => Task.CompletedTask;
