@@ -363,24 +363,34 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
     /// </summary>
     public virtual async Task<IEnumerable<Models.JsonWebKey>> CreateJwkDocumentAsync()
     {
-        var webKeys = new List<Models.JsonWebKey>();
+        var validationKeys = (await Keys.GetValidationKeysAsync()).ToList();
+        var activeSigningKeyIds = new HashSet<string>(
+            (await Keys.GetAllSigningCredentialsAsync())
+                .Where(c => !string.IsNullOrEmpty(c.Kid))
+                .Select(c => c.Kid),
+            StringComparer.Ordinal);
 
-        foreach (var key in await Keys.GetValidationKeysAsync())
+        var webKeys = new List<Models.JsonWebKey>();
+        var skippedKeys = 0;
+
+        foreach (var key in validationKeys)
         {
             if (key.Key is X509SecurityKey x509Key)
             {
                 var cert64 = Convert.ToBase64String(x509Key.Certificate.RawData);
-                if (!TryEncodeKeyParameter(x509Key.Certificate.GetCertHash(), "x5t", x509Key.KeyId, out var thumbprint))
+                if (!TryEncodeKeyParameter(x509Key.Certificate.GetCertHash(), "x5t", x509Key.KeyId, activeSigningKeyIds, out var thumbprint))
                 {
+                    skippedKeys++;
                     continue;
                 }
 
                 if (x509Key.PublicKey is RSA rsa)
                 {
                     var parameters = rsa.ExportParameters(false);
-                    if (!TryEncodeKeyParameter(parameters.Exponent, nameof(parameters.Exponent), x509Key.KeyId, out var exponent) ||
-                        !TryEncodeKeyParameter(parameters.Modulus, nameof(parameters.Modulus), x509Key.KeyId, out var modulus))
+                    if (!TryEncodeKeyParameter(parameters.Exponent, "e", x509Key.KeyId, activeSigningKeyIds, out var exponent) ||
+                        !TryEncodeKeyParameter(parameters.Modulus, "n", x509Key.KeyId, activeSigningKeyIds, out var modulus))
                     {
+                        skippedKeys++;
                         continue;
                     }
 
@@ -400,9 +410,10 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
                 else if (x509Key.PublicKey is ECDsa ecdsa)
                 {
                     var parameters = ecdsa.ExportParameters(false);
-                    if (!TryEncodeKeyParameter(parameters.Q.X, nameof(parameters.Q.X), x509Key.KeyId, out var x) ||
-                        !TryEncodeKeyParameter(parameters.Q.Y, nameof(parameters.Q.Y), x509Key.KeyId, out var y))
+                    if (!TryEncodeKeyParameter(parameters.Q.X, "x", x509Key.KeyId, activeSigningKeyIds, out var x) ||
+                        !TryEncodeKeyParameter(parameters.Q.Y, "y", x509Key.KeyId, activeSigningKeyIds, out var y))
                     {
+                        skippedKeys++;
                         continue;
                     }
 
@@ -428,9 +439,10 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             else if (key.Key is RsaSecurityKey rsaKey)
             {
                 var parameters = rsaKey.Rsa?.ExportParameters(false) ?? rsaKey.Parameters;
-                if (!TryEncodeKeyParameter(parameters.Exponent, nameof(parameters.Exponent), rsaKey.KeyId, out var exponent) ||
-                    !TryEncodeKeyParameter(parameters.Modulus, nameof(parameters.Modulus), rsaKey.KeyId, out var modulus))
+                if (!TryEncodeKeyParameter(parameters.Exponent, "e", rsaKey.KeyId, activeSigningKeyIds, out var exponent) ||
+                    !TryEncodeKeyParameter(parameters.Modulus, "n", rsaKey.KeyId, activeSigningKeyIds, out var modulus))
                 {
+                    skippedKeys++;
                     continue;
                 }
 
@@ -449,9 +461,10 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             else if (key.Key is ECDsaSecurityKey ecdsaKey)
             {
                 var parameters = ecdsaKey.ECDsa.ExportParameters(false);
-                if (!TryEncodeKeyParameter(parameters.Q.X, nameof(parameters.Q.X), ecdsaKey.KeyId, out var x) ||
-                    !TryEncodeKeyParameter(parameters.Q.Y, nameof(parameters.Q.Y), ecdsaKey.KeyId, out var y))
+                if (!TryEncodeKeyParameter(parameters.Q.X, "x", ecdsaKey.KeyId, activeSigningKeyIds, out var x) ||
+                    !TryEncodeKeyParameter(parameters.Q.Y, "y", ecdsaKey.KeyId, activeSigningKeyIds, out var y))
                 {
+                    skippedKeys++;
                     continue;
                 }
 
@@ -469,6 +482,12 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             }
             else if (key.Key is JsonWebKey jsonWebKey)
             {
+                if (!ValidateJsonWebKey(jsonWebKey, activeSigningKeyIds))
+                {
+                    skippedKeys++;
+                    continue;
+                }
+
                 var webKey = new Models.JsonWebKey
                 {
                     kty = jsonWebKey.Kty,
@@ -488,22 +507,78 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             }
         }
 
+        if (skippedKeys > 0 && webKeys.Count == 0)
+        {
+            throw new InvalidOperationException("All configured validation keys have missing or empty JWK parameters; cannot publish an empty JWKS.");
+        }
+
         return webKeys;
     }
 
-    private bool TryEncodeKeyParameter(byte[] value, string parameterName, string keyId, out string encoded)
+    private bool TryEncodeKeyParameter(byte[] value, string jwkFieldName, string keyId, HashSet<string> activeSigningKeyIds, out string encoded)
     {
         if (value is null || value.Length == 0)
         {
-            Logger.LogError(
-                "Skipping signing key '{KeyId}' because required key parameter '{ParameterName}' is missing or empty.",
-                keyId,
-                parameterName);
+            HandleInvalidKeyParameter(keyId, jwkFieldName, activeSigningKeyIds);
             encoded = null;
             return false;
         }
 
         encoded = System.Buffers.Text.Base64Url.EncodeToString(value);
         return true;
+    }
+
+    private bool ValidateJsonWebKey(JsonWebKey jsonWebKey, HashSet<string> activeSigningKeyIds)
+    {
+        if (string.IsNullOrEmpty(jsonWebKey.Kty))
+        {
+            HandleInvalidKeyParameter(jsonWebKey.Kid, "kty", activeSigningKeyIds);
+            return false;
+        }
+
+        if (string.Equals(jsonWebKey.Kty, "RSA", StringComparison.Ordinal))
+        {
+            if (string.IsNullOrEmpty(jsonWebKey.E))
+            {
+                HandleInvalidKeyParameter(jsonWebKey.Kid, "e", activeSigningKeyIds);
+                return false;
+            }
+
+            if (string.IsNullOrEmpty(jsonWebKey.N))
+            {
+                HandleInvalidKeyParameter(jsonWebKey.Kid, "n", activeSigningKeyIds);
+                return false;
+            }
+        }
+        else if (string.Equals(jsonWebKey.Kty, "EC", StringComparison.Ordinal))
+        {
+            if (string.IsNullOrEmpty(jsonWebKey.X))
+            {
+                HandleInvalidKeyParameter(jsonWebKey.Kid, "x", activeSigningKeyIds);
+                return false;
+            }
+
+            if (string.IsNullOrEmpty(jsonWebKey.Y))
+            {
+                HandleInvalidKeyParameter(jsonWebKey.Kid, "y", activeSigningKeyIds);
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private void HandleInvalidKeyParameter(string keyId, string jwkFieldName, HashSet<string> activeSigningKeyIds)
+    {
+        if (!string.IsNullOrEmpty(keyId) && activeSigningKeyIds.Contains(keyId))
+        {
+            throw new InvalidOperationException(
+                $"Active signing key '{keyId}' is missing required JWK field '{jwkFieldName}'.");
+        }
+
+        Logger.LogWarning(
+            "Skipping validation key '{KeyId}' because required JWK field '{JwkField}' is missing or empty.",
+            keyId,
+            jwkFieldName);
     }
 }
