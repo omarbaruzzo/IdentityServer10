@@ -364,12 +364,7 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
     public virtual async Task<IEnumerable<Models.JsonWebKey>> CreateJwkDocumentAsync()
     {
         var validationKeys = (await Keys.GetValidationKeysAsync()).ToList();
-        var signingCredentials = await Keys.GetAllSigningCredentialsAsync() ?? Enumerable.Empty<SigningCredentials>();
-        var activeSigningKeyIds = new HashSet<string>(
-            signingCredentials
-                .Where(c => !string.IsNullOrEmpty(c?.Kid))
-                .Select(c => c.Kid),
-            StringComparer.Ordinal);
+        var activeSigningKeys = new ActiveSigningKeyLookup(Keys);
 
         var webKeys = new List<Models.JsonWebKey>();
         var skippedKeys = 0;
@@ -379,7 +374,8 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             if (key.Key is X509SecurityKey x509Key)
             {
                 var cert64 = Convert.ToBase64String(x509Key.Certificate.RawData);
-                if (!TryEncodeKeyParameter(x509Key.Certificate.GetCertHash(), "x5t", x509Key.KeyId, activeSigningKeyIds, out var thumbprint))
+                var thumbprint = await TryEncodeKeyParameterAsync(x509Key.Certificate.GetCertHash(), "x5t", x509Key, x509Key.KeyId, activeSigningKeys);
+                if (thumbprint is null)
                 {
                     skippedKeys++;
                     continue;
@@ -388,8 +384,15 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
                 if (x509Key.PublicKey is RSA rsa)
                 {
                     var parameters = rsa.ExportParameters(false);
-                    if (!TryEncodeKeyParameter(parameters.Exponent, "e", x509Key.KeyId, activeSigningKeyIds, out var exponent) ||
-                        !TryEncodeKeyParameter(parameters.Modulus, "n", x509Key.KeyId, activeSigningKeyIds, out var modulus))
+                    var exponent = await TryEncodeKeyParameterAsync(parameters.Exponent, "e", x509Key, x509Key.KeyId, activeSigningKeys);
+                    if (exponent is null)
+                    {
+                        skippedKeys++;
+                        continue;
+                    }
+
+                    var modulus = await TryEncodeKeyParameterAsync(parameters.Modulus, "n", x509Key, x509Key.KeyId, activeSigningKeys);
+                    if (modulus is null)
                     {
                         skippedKeys++;
                         continue;
@@ -411,8 +414,15 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
                 else if (x509Key.PublicKey is ECDsa ecdsa)
                 {
                     var parameters = ecdsa.ExportParameters(false);
-                    if (!TryEncodeKeyParameter(parameters.Q.X, "x", x509Key.KeyId, activeSigningKeyIds, out var x) ||
-                        !TryEncodeKeyParameter(parameters.Q.Y, "y", x509Key.KeyId, activeSigningKeyIds, out var y))
+                    var x = await TryEncodeKeyParameterAsync(parameters.Q.X, "x", x509Key, x509Key.KeyId, activeSigningKeys);
+                    if (x is null)
+                    {
+                        skippedKeys++;
+                        continue;
+                    }
+
+                    var y = await TryEncodeKeyParameterAsync(parameters.Q.Y, "y", x509Key, x509Key.KeyId, activeSigningKeys);
+                    if (y is null)
                     {
                         skippedKeys++;
                         continue;
@@ -440,8 +450,15 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             else if (key.Key is RsaSecurityKey rsaKey)
             {
                 var parameters = rsaKey.Rsa?.ExportParameters(false) ?? rsaKey.Parameters;
-                if (!TryEncodeKeyParameter(parameters.Exponent, "e", rsaKey.KeyId, activeSigningKeyIds, out var exponent) ||
-                    !TryEncodeKeyParameter(parameters.Modulus, "n", rsaKey.KeyId, activeSigningKeyIds, out var modulus))
+                var exponent = await TryEncodeKeyParameterAsync(parameters.Exponent, "e", rsaKey, rsaKey.KeyId, activeSigningKeys);
+                if (exponent is null)
+                {
+                    skippedKeys++;
+                    continue;
+                }
+
+                var modulus = await TryEncodeKeyParameterAsync(parameters.Modulus, "n", rsaKey, rsaKey.KeyId, activeSigningKeys);
+                if (modulus is null)
                 {
                     skippedKeys++;
                     continue;
@@ -462,8 +479,15 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             else if (key.Key is ECDsaSecurityKey ecdsaKey)
             {
                 var parameters = ecdsaKey.ECDsa.ExportParameters(false);
-                if (!TryEncodeKeyParameter(parameters.Q.X, "x", ecdsaKey.KeyId, activeSigningKeyIds, out var x) ||
-                    !TryEncodeKeyParameter(parameters.Q.Y, "y", ecdsaKey.KeyId, activeSigningKeyIds, out var y))
+                var x = await TryEncodeKeyParameterAsync(parameters.Q.X, "x", ecdsaKey, ecdsaKey.KeyId, activeSigningKeys);
+                if (x is null)
+                {
+                    skippedKeys++;
+                    continue;
+                }
+
+                var y = await TryEncodeKeyParameterAsync(parameters.Q.Y, "y", ecdsaKey, ecdsaKey.KeyId, activeSigningKeys);
+                if (y is null)
                 {
                     skippedKeys++;
                     continue;
@@ -483,7 +507,7 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             }
             else if (key.Key is JsonWebKey jsonWebKey)
             {
-                if (!ValidateJsonWebKey(jsonWebKey, activeSigningKeyIds))
+                if (!await ValidateJsonWebKeyAsync(jsonWebKey, activeSigningKeys))
                 {
                     skippedKeys++;
                     continue;
@@ -516,24 +540,27 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
         return webKeys;
     }
 
-    private bool TryEncodeKeyParameter(byte[] value, string jwkFieldName, string keyId, HashSet<string> activeSigningKeyIds, out string encoded)
+    private async Task<string> TryEncodeKeyParameterAsync(
+        byte[] value,
+        string jwkFieldName,
+        SecurityKey securityKey,
+        string keyId,
+        ActiveSigningKeyLookup activeSigningKeys)
     {
         if (value is null || value.Length == 0)
         {
-            HandleInvalidKeyParameter(keyId, jwkFieldName, activeSigningKeyIds);
-            encoded = null;
-            return false;
+            await HandleInvalidKeyParameterAsync(securityKey, keyId, jwkFieldName, activeSigningKeys);
+            return null;
         }
 
-        encoded = System.Buffers.Text.Base64Url.EncodeToString(value);
-        return true;
+        return System.Buffers.Text.Base64Url.EncodeToString(value);
     }
 
-    private bool ValidateJsonWebKey(JsonWebKey jsonWebKey, HashSet<string> activeSigningKeyIds)
+    private async Task<bool> ValidateJsonWebKeyAsync(JsonWebKey jsonWebKey, ActiveSigningKeyLookup activeSigningKeys)
     {
         if (string.IsNullOrEmpty(jsonWebKey.Kty))
         {
-            HandleInvalidKeyParameter(jsonWebKey.Kid, "kty", activeSigningKeyIds);
+            await HandleInvalidKeyParameterAsync(jsonWebKey, jsonWebKey.Kid, "kty", activeSigningKeys);
             return false;
         }
 
@@ -541,27 +568,33 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
         {
             if (string.IsNullOrEmpty(jsonWebKey.E))
             {
-                HandleInvalidKeyParameter(jsonWebKey.Kid, "e", activeSigningKeyIds);
+                await HandleInvalidKeyParameterAsync(jsonWebKey, jsonWebKey.Kid, "e", activeSigningKeys);
                 return false;
             }
 
             if (string.IsNullOrEmpty(jsonWebKey.N))
             {
-                HandleInvalidKeyParameter(jsonWebKey.Kid, "n", activeSigningKeyIds);
+                await HandleInvalidKeyParameterAsync(jsonWebKey, jsonWebKey.Kid, "n", activeSigningKeys);
                 return false;
             }
         }
         else if (string.Equals(jsonWebKey.Kty, "EC", StringComparison.Ordinal))
         {
+            if (string.IsNullOrEmpty(jsonWebKey.Crv))
+            {
+                await HandleInvalidKeyParameterAsync(jsonWebKey, jsonWebKey.Kid, "crv", activeSigningKeys);
+                return false;
+            }
+
             if (string.IsNullOrEmpty(jsonWebKey.X))
             {
-                HandleInvalidKeyParameter(jsonWebKey.Kid, "x", activeSigningKeyIds);
+                await HandleInvalidKeyParameterAsync(jsonWebKey, jsonWebKey.Kid, "x", activeSigningKeys);
                 return false;
             }
 
             if (string.IsNullOrEmpty(jsonWebKey.Y))
             {
-                HandleInvalidKeyParameter(jsonWebKey.Kid, "y", activeSigningKeyIds);
+                await HandleInvalidKeyParameterAsync(jsonWebKey, jsonWebKey.Kid, "y", activeSigningKeys);
                 return false;
             }
         }
@@ -569,17 +602,72 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
         return true;
     }
 
-    private void HandleInvalidKeyParameter(string keyId, string jwkFieldName, HashSet<string> activeSigningKeyIds)
+    private async Task HandleInvalidKeyParameterAsync(
+        SecurityKey securityKey,
+        string keyId,
+        string jwkFieldName,
+        ActiveSigningKeyLookup activeSigningKeys)
     {
-        if (!string.IsNullOrEmpty(keyId) && activeSigningKeyIds.Contains(keyId))
+        if (await activeSigningKeys.IsActiveSigningKeyAsync(securityKey, keyId))
         {
+            var keyDisplay = string.IsNullOrEmpty(keyId) ? "(no kid)" : keyId;
             throw new InvalidOperationException(
-                $"Active signing key '{keyId}' is missing required JWK field '{jwkFieldName}'.");
+                $"Active signing key '{keyDisplay}' is missing required JWK field '{jwkFieldName}'.");
         }
 
         Logger.LogWarning(
             "Skipping validation key '{KeyId}' because required JWK field '{JwkField}' is missing or empty.",
             keyId,
             jwkFieldName);
+    }
+
+    private sealed class ActiveSigningKeyLookup
+    {
+        private readonly IKeyMaterialService _keys;
+        private HashSet<string> _activeKeyIds;
+        private HashSet<SecurityKey> _activeKeys;
+
+        public ActiveSigningKeyLookup(IKeyMaterialService keys)
+        {
+            _keys = keys;
+        }
+
+        public async Task<bool> IsActiveSigningKeyAsync(SecurityKey securityKey, string keyId)
+        {
+            if (_activeKeys is null)
+            {
+                var signingCredentials = await _keys.GetAllSigningCredentialsAsync() ?? Enumerable.Empty<SigningCredentials>();
+                var activeKeyIds = new HashSet<string>(StringComparer.Ordinal);
+                var activeKeys = new HashSet<SecurityKey>(ReferenceEqualityComparer.Instance);
+
+                foreach (var credential in signingCredentials)
+                {
+                    if (credential is null)
+                    {
+                        continue;
+                    }
+
+                    if (!string.IsNullOrEmpty(credential.Kid))
+                    {
+                        activeKeyIds.Add(credential.Kid);
+                    }
+
+                    if (credential.Key is not null)
+                    {
+                        activeKeys.Add(credential.Key);
+                    }
+                }
+
+                _activeKeyIds = activeKeyIds;
+                _activeKeys = activeKeys;
+            }
+
+            if (securityKey is not null && _activeKeys.Contains(securityKey))
+            {
+                return true;
+            }
+
+            return !string.IsNullOrEmpty(keyId) && _activeKeyIds.Contains(keyId);
+        }
     }
 }

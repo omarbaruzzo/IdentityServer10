@@ -33,8 +33,14 @@ public class DiscoveryResponseGeneratorTests
             _signingCredentials = signingCredentials ?? Array.Empty<SigningCredentials>();
         }
 
+        public int GetAllSigningCredentialsCallCount { get; private set; }
+
         public Task<IEnumerable<SecurityKeyInfo>> GetValidationKeysAsync() => Task.FromResult(_keys);
-        public Task<IEnumerable<SigningCredentials>> GetAllSigningCredentialsAsync() => Task.FromResult(_signingCredentials);
+        public Task<IEnumerable<SigningCredentials>> GetAllSigningCredentialsAsync()
+        {
+            GetAllSigningCredentialsCallCount++;
+            return Task.FromResult(_signingCredentials);
+        }
         public Task<SigningCredentials> GetSigningCredentialsAsync(IEnumerable<string> allowedAlgorithms = null) => Task.FromResult(_signingCredentials.FirstOrDefault());
     }
 
@@ -217,17 +223,105 @@ public class DiscoveryResponseGeneratorTests
     [Fact]
     public async Task CreateJwkDocumentAsync_with_null_signing_credential_entries_should_not_throw()
     {
+        using var badRsa = new NullParametersRsa();
         using var validRsa = RSA.Create(2048);
+        var badKey = new RsaSecurityKey(badRsa) { KeyId = "bad-key" };
         var validKey = new RsaSecurityKey(validRsa) { KeyId = "valid-key" };
 
         var keys = new StubKeyMaterialService(
-            new[] { new SecurityKeyInfo { Key = validKey, SigningAlgorithm = "RS256" } },
+            new[]
+            {
+                new SecurityKeyInfo { Key = badKey, SigningAlgorithm = "RS256" },
+                new SecurityKeyInfo { Key = validKey, SigningAlgorithm = "RS256" }
+            },
             new SigningCredentials[] { null });
 
         var result = (await CreateGenerator(keys).CreateJwkDocumentAsync()).ToList();
 
         result.Should().ContainSingle();
         result[0].kid.Should().Be("valid-key");
+        keys.GetAllSigningCredentialsCallCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task CreateJwkDocumentAsync_with_valid_keys_should_not_query_signing_credentials()
+    {
+        using var validRsa = RSA.Create(2048);
+        var validKey = new RsaSecurityKey(validRsa) { KeyId = "valid-key" };
+
+        var keys = new StubKeyMaterialService(
+            new[] { new SecurityKeyInfo { Key = validKey, SigningAlgorithm = "RS256" } },
+            new[] { new SigningCredentials(validKey, "RS256") });
+
+        var result = (await CreateGenerator(keys).CreateJwkDocumentAsync()).ToList();
+
+        result.Should().ContainSingle();
+        result[0].kid.Should().Be("valid-key");
+        keys.GetAllSigningCredentialsCallCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task CreateJwkDocumentAsync_with_broken_active_signing_key_without_key_id_should_throw()
+    {
+        using var badRsa = new NullParametersRsa();
+        using var validRsa = RSA.Create(2048);
+        var badKey = new RsaSecurityKey(badRsa);
+        var validKey = new RsaSecurityKey(validRsa) { KeyId = "valid-key" };
+
+        var keys = new StubKeyMaterialService(
+            new[]
+            {
+                new SecurityKeyInfo { Key = badKey, SigningAlgorithm = "RS256" },
+                new SecurityKeyInfo { Key = validKey, SigningAlgorithm = "RS256" }
+            },
+            new[] { new SigningCredentials(badKey, "RS256") });
+
+        Func<Task> act = () => CreateGenerator(keys).CreateJwkDocumentAsync();
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*(no kid)*'e'*");
+    }
+
+    [Fact]
+    public async Task CreateJwkDocumentAsync_with_ec_json_web_key_missing_crv_should_skip_bad_key_and_keep_valid_keys()
+    {
+        using var validRsa = RSA.Create(2048);
+        var badEcJwk = new JsonWebKey { Kty = "EC", Kid = "bad-ec-jwk", Crv = null, X = "abc", Y = "def" };
+        var validKey = new RsaSecurityKey(validRsa) { KeyId = "valid-key" };
+
+        var keys = new StubKeyMaterialService(
+            new[]
+            {
+                new SecurityKeyInfo { Key = badEcJwk, SigningAlgorithm = "ES256" },
+                new SecurityKeyInfo { Key = validKey, SigningAlgorithm = "RS256" }
+            },
+            new[] { new SigningCredentials(validKey, "RS256") });
+
+        var result = (await CreateGenerator(keys).CreateJwkDocumentAsync()).ToList();
+
+        result.Should().ContainSingle();
+        result[0].kid.Should().Be("valid-key");
+    }
+
+    [Fact]
+    public async Task CreateJwkDocumentAsync_with_active_ec_json_web_key_missing_crv_should_throw()
+    {
+        using var validRsa = RSA.Create(2048);
+        var badEcJwk = new JsonWebKey { Kty = "EC", Kid = "active-ec-jwk", Crv = null, X = "abc", Y = "def" };
+        var validKey = new RsaSecurityKey(validRsa) { KeyId = "valid-key" };
+
+        var keys = new StubKeyMaterialService(
+            new[]
+            {
+                new SecurityKeyInfo { Key = badEcJwk, SigningAlgorithm = "ES256" },
+                new SecurityKeyInfo { Key = validKey, SigningAlgorithm = "RS256" }
+            },
+            new[] { new SigningCredentials(badEcJwk, "ES256") });
+
+        Func<Task> act = () => CreateGenerator(keys).CreateJwkDocumentAsync();
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*active-ec-jwk*'crv'*");
     }
 
     private class DefaultResourceOwnerPasswordValidator : IResourceOwnerPasswordValidator

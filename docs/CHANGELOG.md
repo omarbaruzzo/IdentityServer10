@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning 2](http://semver.org/).
 
 ### Changed
 
-- Migrated `Base64Url` encoding and decoding across `src/` to .NET 10's built-in `System.Buffers.Text.Base64Url`. In `DiscoveryResponseGenerator`, signing keys with missing or empty parameters are logged and skipped instead of publishing empty JWKS fields or failing the entire key set.
+- Migrated `Base64Url` encoding and decoding across `src/` to .NET 10's built-in `System.Buffers.Text.Base64Url`. In `DiscoveryResponseGenerator`, JWK fields (`x5t`, `e`, `n`, `crv`, `x`, `y`, `kty`) are validated across `X509SecurityKey`, `RsaSecurityKey`, `ECDsaSecurityKey`, and `JsonWebKey`: broken active signing keys and empty-JWKS outcomes throw `InvalidOperationException`, while broken non-active validation keys are logged and skipped so remaining valid keys are still published.
 - Removed redundant `Microsoft.Extensions.DependencyInjection*` and `Microsoft.Extensions.Logging*` package references from `IdentityServer10.Security` (provided by `Microsoft.AspNetCore.App`).
 
 ## [10.0.2] - 2026-05-26
