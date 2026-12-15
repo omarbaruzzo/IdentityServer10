@@ -347,7 +347,7 @@ public class IdentityServerPipeline
             {
                 foreach (var entry in prms)
                 {
-                    values.Add(entry.Key, entry.Value);
+                    values.Add(entry.Key, entry.Value, ParameterReplaceBehavior.Single);
                 }
             }
 

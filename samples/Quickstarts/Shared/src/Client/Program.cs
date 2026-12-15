@@ -10,7 +10,7 @@
  copies or substantial portions of the Software.
 */
 
-using Duende.IdentityModel.Client;
+using IdentityModel.Client;
 using System.Diagnostics;
 using System.Text.Json;
 

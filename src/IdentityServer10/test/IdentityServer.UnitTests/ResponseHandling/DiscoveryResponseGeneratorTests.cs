@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -38,13 +39,17 @@ public class DiscoveryResponseGeneratorTests
     }
 
     [Fact]
-    public async Task CreateJwkDocumentAsync_with_missing_rsa_key_parameters_should_throw()
+    public async Task CreateJwkDocumentAsync_with_missing_rsa_key_parameters_should_skip_bad_key_and_keep_valid_keys()
     {
-        using var rsa = new NullParametersRsa();
-        var invalidKey = new RsaSecurityKey(rsa) { KeyId = "bad-key" };
+        using var badRsa = new NullParametersRsa();
+        using var validRsa = RSA.Create(2048);
+        var badKey = new RsaSecurityKey(badRsa) { KeyId = "bad-key" };
+        var validKey = new RsaSecurityKey(validRsa) { KeyId = "valid-key" };
+
         var keys = new StubKeyMaterialService(new[]
         {
-            new SecurityKeyInfo { Key = invalidKey, SigningAlgorithm = "RS256" }
+            new SecurityKeyInfo { Key = badKey, SigningAlgorithm = "RS256" },
+            new SecurityKeyInfo { Key = validKey, SigningAlgorithm = "RS256" }
         });
 
         var generator = new DiscoveryResponseGenerator(
@@ -56,18 +61,25 @@ public class DiscoveryResponseGeneratorTests
             new DefaultResourceOwnerPasswordValidator(),
             NullLogger<DiscoveryResponseGenerator>.Instance);
 
-        Func<Task> act = () => generator.CreateJwkDocumentAsync();
+        var result = (await generator.CreateJwkDocumentAsync()).ToList();
 
-        await act.Should().ThrowAsync<ArgumentNullException>();
+        result.Should().ContainSingle();
+        result[0].kid.Should().Be("valid-key");
+        result[0].e.Should().NotBeNullOrEmpty();
+        result[0].n.Should().NotBeNullOrEmpty();
     }
 
     [Fact]
-    public async Task CreateJwkDocumentAsync_with_empty_rsa_key_parameters_should_throw()
+    public async Task CreateJwkDocumentAsync_with_empty_rsa_key_parameters_should_skip_bad_key_and_keep_valid_keys()
     {
-        var invalidKey = new RsaSecurityKey(new RSAParameters { Exponent = Array.Empty<byte>(), Modulus = new byte[] { 1, 2, 3 } }) { KeyId = "empty-key" };
+        using var validRsa = RSA.Create(2048);
+        var badKey = new RsaSecurityKey(new RSAParameters { Exponent = Array.Empty<byte>(), Modulus = new byte[] { 1, 2, 3 } }) { KeyId = "empty-key" };
+        var validKey = new RsaSecurityKey(validRsa) { KeyId = "valid-key" };
+
         var keys = new StubKeyMaterialService(new[]
         {
-            new SecurityKeyInfo { Key = invalidKey, SigningAlgorithm = "RS256" }
+            new SecurityKeyInfo { Key = badKey, SigningAlgorithm = "RS256" },
+            new SecurityKeyInfo { Key = validKey, SigningAlgorithm = "RS256" }
         });
 
         var generator = new DiscoveryResponseGenerator(
@@ -79,9 +91,12 @@ public class DiscoveryResponseGeneratorTests
             new DefaultResourceOwnerPasswordValidator(),
             NullLogger<DiscoveryResponseGenerator>.Instance);
 
-        Func<Task> act = () => generator.CreateJwkDocumentAsync();
+        var result = (await generator.CreateJwkDocumentAsync()).ToList();
 
-        await act.Should().ThrowAsync<InvalidOperationException>();
+        result.Should().ContainSingle();
+        result[0].kid.Should().Be("valid-key");
+        result[0].e.Should().NotBeNullOrEmpty();
+        result[0].n.Should().NotBeNullOrEmpty();
     }
 
     private class DefaultResourceOwnerPasswordValidator : IResourceOwnerPasswordValidator

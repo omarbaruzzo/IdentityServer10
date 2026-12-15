@@ -370,13 +370,19 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             if (key.Key is X509SecurityKey x509Key)
             {
                 var cert64 = Convert.ToBase64String(x509Key.Certificate.RawData);
-                var thumbprint = EncodeKeyParameter(x509Key.Certificate.GetCertHash(), "x5t");
+                if (!TryEncodeKeyParameter(x509Key.Certificate.GetCertHash(), "x5t", x509Key.KeyId, out var thumbprint))
+                {
+                    continue;
+                }
 
                 if (x509Key.PublicKey is RSA rsa)
                 {
                     var parameters = rsa.ExportParameters(false);
-                    var exponent = EncodeKeyParameter(parameters.Exponent, nameof(parameters.Exponent));
-                    var modulus = EncodeKeyParameter(parameters.Modulus, nameof(parameters.Modulus));
+                    if (!TryEncodeKeyParameter(parameters.Exponent, nameof(parameters.Exponent), x509Key.KeyId, out var exponent) ||
+                        !TryEncodeKeyParameter(parameters.Modulus, nameof(parameters.Modulus), x509Key.KeyId, out var modulus))
+                    {
+                        continue;
+                    }
 
                     var rsaJsonWebKey = new Models.JsonWebKey
                     {
@@ -394,8 +400,11 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
                 else if (x509Key.PublicKey is ECDsa ecdsa)
                 {
                     var parameters = ecdsa.ExportParameters(false);
-                    var x = EncodeKeyParameter(parameters.Q.X, nameof(parameters.Q.X));
-                    var y = EncodeKeyParameter(parameters.Q.Y, nameof(parameters.Q.Y));
+                    if (!TryEncodeKeyParameter(parameters.Q.X, nameof(parameters.Q.X), x509Key.KeyId, out var x) ||
+                        !TryEncodeKeyParameter(parameters.Q.Y, nameof(parameters.Q.Y), x509Key.KeyId, out var y))
+                    {
+                        continue;
+                    }
 
                     var ecdsaJsonWebKey = new Models.JsonWebKey
                     {
@@ -419,8 +428,11 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             else if (key.Key is RsaSecurityKey rsaKey)
             {
                 var parameters = rsaKey.Rsa?.ExportParameters(false) ?? rsaKey.Parameters;
-                var exponent = EncodeKeyParameter(parameters.Exponent, nameof(parameters.Exponent));
-                var modulus = EncodeKeyParameter(parameters.Modulus, nameof(parameters.Modulus));
+                if (!TryEncodeKeyParameter(parameters.Exponent, nameof(parameters.Exponent), rsaKey.KeyId, out var exponent) ||
+                    !TryEncodeKeyParameter(parameters.Modulus, nameof(parameters.Modulus), rsaKey.KeyId, out var modulus))
+                {
+                    continue;
+                }
 
                 var webKey = new Models.JsonWebKey
                 {
@@ -437,8 +449,11 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             else if (key.Key is ECDsaSecurityKey ecdsaKey)
             {
                 var parameters = ecdsaKey.ECDsa.ExportParameters(false);
-                var x = EncodeKeyParameter(parameters.Q.X, nameof(parameters.Q.X));
-                var y = EncodeKeyParameter(parameters.Q.Y, nameof(parameters.Q.Y));
+                if (!TryEncodeKeyParameter(parameters.Q.X, nameof(parameters.Q.X), ecdsaKey.KeyId, out var x) ||
+                    !TryEncodeKeyParameter(parameters.Q.Y, nameof(parameters.Q.Y), ecdsaKey.KeyId, out var y))
+                {
+                    continue;
+                }
 
                 var ecdsaJsonWebKey = new Models.JsonWebKey
                 {
@@ -476,14 +491,19 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
         return webKeys;
     }
 
-    private static string EncodeKeyParameter(byte[] value, string parameterName)
+    private bool TryEncodeKeyParameter(byte[] value, string parameterName, string keyId, out string encoded)
     {
-        ArgumentNullException.ThrowIfNull(value, parameterName);
-        if (value.Length == 0)
+        if (value is null || value.Length == 0)
         {
-            throw new InvalidOperationException($"Signing key parameter '{parameterName}' cannot be empty.");
+            Logger.LogError(
+                "Skipping signing key '{KeyId}' because required key parameter '{ParameterName}' is missing or empty.",
+                keyId,
+                parameterName);
+            encoded = null;
+            return false;
         }
 
-        return System.Buffers.Text.Base64Url.EncodeToString(value);
+        encoded = System.Buffers.Text.Base64Url.EncodeToString(value);
+        return true;
     }
 }
