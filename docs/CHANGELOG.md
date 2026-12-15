@@ -6,6 +6,21 @@ and this project adheres to [Semantic Versioning 2](http://semver.org/).
 
 ## [Unreleased]
 
+## [10.1.0] - Unreleased
+
+### Breaking Changes / Migration Notes
+
+- Replaced the unlisted/legacy **IdentityModel** (`6.2.0`) dependency in `IdentityServer10` and `IdentityServer10.Storage` with its maintained Apache-2.0 successor **Duende.IdentityModel** (`8.1.0`).
+  - **Migration**: Consuming applications that relied transitively on `IdentityModel` types (such as `JwtClaimTypes`, `OidcConstants`, or `IdentityModel.Client`) should update `using IdentityModel;` to `using Duende.IdentityModel;` (and `Base64Url` calls to `System.Buffers.Text.Base64Url`), or add an explicit `<PackageReference Include="IdentityModel" />` if keeping the legacy namespace.
+- Replaced deprecated ASP.NET Core 2.2 packages (`Microsoft.AspNetCore.Http.Abstractions` `2.2.0` and `Microsoft.AspNetCore.Mvc.Abstractions` `2.2.0`) in `IdentityServer10.Security` with `<FrameworkReference Include="Microsoft.AspNetCore.App" />`.
+  - **Requirement**: Hosts referencing `IdentityServer10.Security` now require the ASP.NET Core shared framework (`Microsoft.AspNetCore.App`, e.g. `mcr.microsoft.com/dotnet/aspnet:10.0`) rather than the base .NET runtime image alone.
+
+### Changed
+
+- Migrated `Base64Url` encoding and decoding across `src/` and quickstart samples to .NET 10's built-in `System.Buffers.Text.Base64Url`, with explicit validation that signing key parameters are present and non-empty before encoding JWKS entries.
+- Removed redundant `Microsoft.Extensions.DependencyInjection*` and `Microsoft.Extensions.Logging*` package references from `IdentityServer10.Security` (provided by `Microsoft.AspNetCore.App`).
+- Updated quickstart IdentityServer samples in `samples/Quickstarts/` to use `Duende.IdentityModel` and `System.Buffers.Text.Base64Url`.
+
 ## [10.0.2] - 2026-05-26
 
 ### Changed

@@ -370,13 +370,13 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             if (key.Key is X509SecurityKey x509Key)
             {
                 var cert64 = Convert.ToBase64String(x509Key.Certificate.RawData);
-                var thumbprint = System.Buffers.Text.Base64Url.EncodeToString(x509Key.Certificate.GetCertHash());
+                var thumbprint = EncodeKeyParameter(x509Key.Certificate.GetCertHash(), "x5t");
 
                 if (x509Key.PublicKey is RSA rsa)
                 {
                     var parameters = rsa.ExportParameters(false);
-                    var exponent = System.Buffers.Text.Base64Url.EncodeToString(parameters.Exponent);
-                    var modulus = System.Buffers.Text.Base64Url.EncodeToString(parameters.Modulus);
+                    var exponent = EncodeKeyParameter(parameters.Exponent, nameof(parameters.Exponent));
+                    var modulus = EncodeKeyParameter(parameters.Modulus, nameof(parameters.Modulus));
 
                     var rsaJsonWebKey = new Models.JsonWebKey
                     {
@@ -394,8 +394,8 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
                 else if (x509Key.PublicKey is ECDsa ecdsa)
                 {
                     var parameters = ecdsa.ExportParameters(false);
-                    var x = System.Buffers.Text.Base64Url.EncodeToString(parameters.Q.X);
-                    var y = System.Buffers.Text.Base64Url.EncodeToString(parameters.Q.Y);
+                    var x = EncodeKeyParameter(parameters.Q.X, nameof(parameters.Q.X));
+                    var y = EncodeKeyParameter(parameters.Q.Y, nameof(parameters.Q.Y));
 
                     var ecdsaJsonWebKey = new Models.JsonWebKey
                     {
@@ -419,8 +419,8 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             else if (key.Key is RsaSecurityKey rsaKey)
             {
                 var parameters = rsaKey.Rsa?.ExportParameters(false) ?? rsaKey.Parameters;
-                var exponent = System.Buffers.Text.Base64Url.EncodeToString(parameters.Exponent);
-                var modulus = System.Buffers.Text.Base64Url.EncodeToString(parameters.Modulus);
+                var exponent = EncodeKeyParameter(parameters.Exponent, nameof(parameters.Exponent));
+                var modulus = EncodeKeyParameter(parameters.Modulus, nameof(parameters.Modulus));
 
                 var webKey = new Models.JsonWebKey
                 {
@@ -437,8 +437,8 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
             else if (key.Key is ECDsaSecurityKey ecdsaKey)
             {
                 var parameters = ecdsaKey.ECDsa.ExportParameters(false);
-                var x = System.Buffers.Text.Base64Url.EncodeToString(parameters.Q.X);
-                var y = System.Buffers.Text.Base64Url.EncodeToString(parameters.Q.Y);
+                var x = EncodeKeyParameter(parameters.Q.X, nameof(parameters.Q.X));
+                var y = EncodeKeyParameter(parameters.Q.Y, nameof(parameters.Q.Y));
 
                 var ecdsaJsonWebKey = new Models.JsonWebKey
                 {
@@ -474,5 +474,16 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
         }
 
         return webKeys;
+    }
+
+    private static string EncodeKeyParameter(byte[] value, string parameterName)
+    {
+        ArgumentNullException.ThrowIfNull(value, parameterName);
+        if (value.Length == 0)
+        {
+            throw new InvalidOperationException($"Signing key parameter '{parameterName}' cannot be empty.");
+        }
+
+        return System.Buffers.Text.Base64Url.EncodeToString(value);
     }
 }
