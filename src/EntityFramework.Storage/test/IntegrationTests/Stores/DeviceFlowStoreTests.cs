@@ -11,7 +11,7 @@
 */
 
 using FluentAssertions;
-using IdentityModel;
+using Duende.IdentityModel;
 using IdentityServer10.EntityFramework.DbContexts;
 using IdentityServer10.EntityFramework.Entities;
 using IdentityServer10.EntityFramework.Options;

@@ -11,7 +11,7 @@
 */
 
 using FluentAssertions;
-using IdentityModel.Client;
+using Duende.IdentityModel.Client;
 using IdentityServer.IntegrationTests.Clients.Setup;
 using IdentityServer10.Extensions;
 using Microsoft.AspNetCore.Hosting;
@@ -125,7 +125,7 @@ public class CustomTokenRequestValidatorClient
     }
     private void ValidateCustomFields(TokenResponse response)
     {
-        var fields = GetFields(response.Json);
+        var fields = GetFields(response.Json.Value);
         fields["custom"].ToString().Should().Be("custom");
 
     }

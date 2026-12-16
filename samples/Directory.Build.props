@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-	<IdentityServerVersion>10.0.2</IdentityServerVersion>
+	<IdentityServerVersion>11.0.0</IdentityServerVersion>
   </PropertyGroup>
   <ImportGroup>
 	 <Import Project="../Directory.Build.props" />
