@@ -361,175 +361,47 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
     /// <summary>
     /// Creates the JWK document.
     /// </summary>
+    /// <remarks>
+    /// A validation key with missing or empty JWK fields is logged and skipped, unless it is an
+    /// active signing key or no publishable key remains, in which case an <see cref="InvalidOperationException"/> is thrown.
+    /// </remarks>
     public virtual async Task<IEnumerable<Models.JsonWebKey>> CreateJwkDocumentAsync()
     {
-        var validationKeys = (await Keys.GetValidationKeysAsync()).ToList();
-        var activeSigningKeys = new ActiveSigningKeyLookup(Keys);
-
         var webKeys = new List<Models.JsonWebKey>();
         var skippedKeys = 0;
+        List<SigningCredentials> activeCredentials = null;
 
-        foreach (var key in validationKeys)
+        foreach (var key in await Keys.GetValidationKeysAsync())
         {
-            if (key.Key is X509SecurityKey x509Key)
+            var webKey = CreateJsonWebKey(key);
+            if (webKey is null)
             {
-                var cert64 = Convert.ToBase64String(x509Key.Certificate.RawData);
-                var thumbprint = await TryEncodeKeyParameterAsync(x509Key.Certificate.GetCertHash(), "x5t", x509Key, x509Key.KeyId, activeSigningKeys);
-                if (thumbprint is null)
-                {
-                    skippedKeys++;
-                    continue;
-                }
-
-                if (x509Key.PublicKey is RSA rsa)
-                {
-                    var parameters = rsa.ExportParameters(false);
-                    var exponent = await TryEncodeKeyParameterAsync(parameters.Exponent, "e", x509Key, x509Key.KeyId, activeSigningKeys);
-                    if (exponent is null)
-                    {
-                        skippedKeys++;
-                        continue;
-                    }
-
-                    var modulus = await TryEncodeKeyParameterAsync(parameters.Modulus, "n", x509Key, x509Key.KeyId, activeSigningKeys);
-                    if (modulus is null)
-                    {
-                        skippedKeys++;
-                        continue;
-                    }
-
-                    var rsaJsonWebKey = new Models.JsonWebKey
-                    {
-                        kty = "RSA",
-                        use = "sig",
-                        kid = x509Key.KeyId,
-                        x5t = thumbprint,
-                        e = exponent,
-                        n = modulus,
-                        x5c = new[] { cert64 },
-                        alg = key.SigningAlgorithm
-                    };
-                    webKeys.Add(rsaJsonWebKey);
-                }
-                else if (x509Key.PublicKey is ECDsa ecdsa)
-                {
-                    var parameters = ecdsa.ExportParameters(false);
-                    var x = await TryEncodeKeyParameterAsync(parameters.Q.X, "x", x509Key, x509Key.KeyId, activeSigningKeys);
-                    if (x is null)
-                    {
-                        skippedKeys++;
-                        continue;
-                    }
-
-                    var y = await TryEncodeKeyParameterAsync(parameters.Q.Y, "y", x509Key, x509Key.KeyId, activeSigningKeys);
-                    if (y is null)
-                    {
-                        skippedKeys++;
-                        continue;
-                    }
-
-                    var ecdsaJsonWebKey = new Models.JsonWebKey
-                    {
-                        kty = "EC",
-                        use = "sig",
-                        kid = x509Key.KeyId,
-                        x5t = thumbprint,
-                        x = x,
-                        y = y,
-                        crv = CryptoHelper.GetCrvValueFromCurve(parameters.Curve),
-                        x5c = new[] { cert64 },
-                        alg = key.SigningAlgorithm
-                    };
-                    webKeys.Add(ecdsaJsonWebKey);
-                }
-                else
-                {
-                    throw new InvalidOperationException($"key type: {x509Key.PublicKey.GetType().Name} not supported.");
-                }
+                continue;
             }
-            else if (key.Key is RsaSecurityKey rsaKey)
+
+            var missingField = FindMissingJwkField(webKey);
+            if (missingField is null)
             {
-                var parameters = rsaKey.Rsa?.ExportParameters(false) ?? rsaKey.Parameters;
-                var exponent = await TryEncodeKeyParameterAsync(parameters.Exponent, "e", rsaKey, rsaKey.KeyId, activeSigningKeys);
-                if (exponent is null)
-                {
-                    skippedKeys++;
-                    continue;
-                }
-
-                var modulus = await TryEncodeKeyParameterAsync(parameters.Modulus, "n", rsaKey, rsaKey.KeyId, activeSigningKeys);
-                if (modulus is null)
-                {
-                    skippedKeys++;
-                    continue;
-                }
-
-                var webKey = new Models.JsonWebKey
-                {
-                    kty = "RSA",
-                    use = "sig",
-                    kid = rsaKey.KeyId,
-                    e = exponent,
-                    n = modulus,
-                    alg = key.SigningAlgorithm
-                };
-
                 webKeys.Add(webKey);
+                continue;
             }
-            else if (key.Key is ECDsaSecurityKey ecdsaKey)
+
+            var kid = key.Key.KeyId;
+            activeCredentials ??= (await Keys.GetAllSigningCredentialsAsync() ?? [])
+                .Where(c => c?.Key is not null)
+                .ToList();
+
+            if (activeCredentials.Any(c => ReferenceEquals(c.Key, key.Key) || (!string.IsNullOrEmpty(kid) && c.Kid == kid)))
             {
-                var parameters = ecdsaKey.ECDsa.ExportParameters(false);
-                var x = await TryEncodeKeyParameterAsync(parameters.Q.X, "x", ecdsaKey, ecdsaKey.KeyId, activeSigningKeys);
-                if (x is null)
-                {
-                    skippedKeys++;
-                    continue;
-                }
-
-                var y = await TryEncodeKeyParameterAsync(parameters.Q.Y, "y", ecdsaKey, ecdsaKey.KeyId, activeSigningKeys);
-                if (y is null)
-                {
-                    skippedKeys++;
-                    continue;
-                }
-
-                var ecdsaJsonWebKey = new Models.JsonWebKey
-                {
-                    kty = "EC",
-                    use = "sig",
-                    kid = ecdsaKey.KeyId,
-                    x = x,
-                    y = y,
-                    crv = CryptoHelper.GetCrvValueFromCurve(parameters.Curve),
-                    alg = key.SigningAlgorithm
-                };
-                webKeys.Add(ecdsaJsonWebKey);
+                throw new InvalidOperationException(
+                    $"Active signing key '{DisplayKid(kid)}' is missing required JWK field '{missingField}'.");
             }
-            else if (key.Key is JsonWebKey jsonWebKey)
-            {
-                if (!await ValidateJsonWebKeyAsync(jsonWebKey, activeSigningKeys))
-                {
-                    skippedKeys++;
-                    continue;
-                }
 
-                var webKey = new Models.JsonWebKey
-                {
-                    kty = jsonWebKey.Kty,
-                    use = jsonWebKey.Use ?? "sig",
-                    kid = jsonWebKey.Kid,
-                    x5t = jsonWebKey.X5t,
-                    e = jsonWebKey.E,
-                    n = jsonWebKey.N,
-                    x5c = jsonWebKey.X5c?.Count == 0 ? null : jsonWebKey.X5c.ToArray(),
-                    alg = jsonWebKey.Alg,
-                    crv = jsonWebKey.Crv,
-                    x = jsonWebKey.X,
-                    y = jsonWebKey.Y
-                };
-
-                webKeys.Add(webKey);
-            }
+            Logger.LogWarning(
+                "Skipping validation key '{KeyId}' because required JWK field '{JwkField}' is missing or empty.",
+                DisplayKid(kid),
+                missingField);
+            skippedKeys++;
         }
 
         if (skippedKeys > 0 && webKeys.Count == 0)
@@ -540,134 +412,85 @@ public class DiscoveryResponseGenerator : IDiscoveryResponseGenerator
         return webKeys;
     }
 
-    private async Task<string> TryEncodeKeyParameterAsync(
-        byte[] value,
-        string jwkFieldName,
-        SecurityKey securityKey,
-        string keyId,
-        ActiveSigningKeyLookup activeSigningKeys)
+    private static Models.JsonWebKey CreateJsonWebKey(SecurityKeyInfo key)
     {
-        if (value is null || value.Length == 0)
+        switch (key.Key)
         {
-            await HandleInvalidKeyParameterAsync(securityKey, keyId, jwkFieldName, activeSigningKeys);
-            return null;
-        }
-
-        return System.Buffers.Text.Base64Url.EncodeToString(value);
-    }
-
-    private async Task<bool> ValidateJsonWebKeyAsync(JsonWebKey jsonWebKey, ActiveSigningKeyLookup activeSigningKeys)
-    {
-        if (string.IsNullOrEmpty(jsonWebKey.Kty))
-        {
-            await HandleInvalidKeyParameterAsync(jsonWebKey, jsonWebKey.Kid, "kty", activeSigningKeys);
-            return false;
-        }
-
-        if (string.Equals(jsonWebKey.Kty, "RSA", StringComparison.Ordinal))
-        {
-            if (string.IsNullOrEmpty(jsonWebKey.E))
+            case X509SecurityKey x509Key:
             {
-                await HandleInvalidKeyParameterAsync(jsonWebKey, jsonWebKey.Kid, "e", activeSigningKeys);
-                return false;
-            }
-
-            if (string.IsNullOrEmpty(jsonWebKey.N))
-            {
-                await HandleInvalidKeyParameterAsync(jsonWebKey, jsonWebKey.Kid, "n", activeSigningKeys);
-                return false;
-            }
-        }
-        else if (string.Equals(jsonWebKey.Kty, "EC", StringComparison.Ordinal))
-        {
-            if (string.IsNullOrEmpty(jsonWebKey.Crv))
-            {
-                await HandleInvalidKeyParameterAsync(jsonWebKey, jsonWebKey.Kid, "crv", activeSigningKeys);
-                return false;
-            }
-
-            if (string.IsNullOrEmpty(jsonWebKey.X))
-            {
-                await HandleInvalidKeyParameterAsync(jsonWebKey, jsonWebKey.Kid, "x", activeSigningKeys);
-                return false;
-            }
-
-            if (string.IsNullOrEmpty(jsonWebKey.Y))
-            {
-                await HandleInvalidKeyParameterAsync(jsonWebKey, jsonWebKey.Kid, "y", activeSigningKeys);
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private async Task HandleInvalidKeyParameterAsync(
-        SecurityKey securityKey,
-        string keyId,
-        string jwkFieldName,
-        ActiveSigningKeyLookup activeSigningKeys)
-    {
-        if (await activeSigningKeys.IsActiveSigningKeyAsync(securityKey, keyId))
-        {
-            var keyDisplay = string.IsNullOrEmpty(keyId) ? "(no kid)" : keyId;
-            throw new InvalidOperationException(
-                $"Active signing key '{keyDisplay}' is missing required JWK field '{jwkFieldName}'.");
-        }
-
-        Logger.LogWarning(
-            "Skipping validation key '{KeyId}' because required JWK field '{JwkField}' is missing or empty.",
-            keyId,
-            jwkFieldName);
-    }
-
-    private sealed class ActiveSigningKeyLookup
-    {
-        private readonly IKeyMaterialService _keys;
-        private HashSet<string> _activeKeyIds;
-        private HashSet<SecurityKey> _activeKeys;
-
-        public ActiveSigningKeyLookup(IKeyMaterialService keys)
-        {
-            _keys = keys;
-        }
-
-        public async Task<bool> IsActiveSigningKeyAsync(SecurityKey securityKey, string keyId)
-        {
-            if (_activeKeys is null)
-            {
-                var signingCredentials = await _keys.GetAllSigningCredentialsAsync() ?? Enumerable.Empty<SigningCredentials>();
-                var activeKeyIds = new HashSet<string>(StringComparer.Ordinal);
-                var activeKeys = new HashSet<SecurityKey>(ReferenceEqualityComparer.Instance);
-
-                foreach (var credential in signingCredentials)
+                var webKey = x509Key.PublicKey switch
                 {
-                    if (credential is null)
-                    {
-                        continue;
-                    }
-
-                    if (!string.IsNullOrEmpty(credential.Kid))
-                    {
-                        activeKeyIds.Add(credential.Kid);
-                    }
-
-                    if (credential.Key is not null)
-                    {
-                        activeKeys.Add(credential.Key);
-                    }
-                }
-
-                _activeKeyIds = activeKeyIds;
-                _activeKeys = activeKeys;
+                    RSA rsa => CreateRsaJsonWebKey(rsa.ExportParameters(false)),
+                    ECDsa ecdsa => CreateECDsaJsonWebKey(ecdsa.ExportParameters(false)),
+                    _ => throw new InvalidOperationException($"key type: {x509Key.PublicKey.GetType().Name} not supported.")
+                };
+                webKey.x5t = Encode(x509Key.Certificate.GetCertHash());
+                webKey.x5c = new[] { Convert.ToBase64String(x509Key.Certificate.RawData) };
+                return Complete(webKey);
             }
+            case RsaSecurityKey rsaKey:
+                return Complete(CreateRsaJsonWebKey(rsaKey.Rsa?.ExportParameters(false) ?? rsaKey.Parameters));
+            case ECDsaSecurityKey ecdsaKey:
+                return Complete(CreateECDsaJsonWebKey(ecdsaKey.ECDsa.ExportParameters(false)));
+            case JsonWebKey jsonWebKey:
+                return new Models.JsonWebKey
+                {
+                    kty = jsonWebKey.Kty,
+                    use = jsonWebKey.Use ?? "sig",
+                    kid = jsonWebKey.Kid,
+                    x5t = jsonWebKey.X5t,
+                    e = jsonWebKey.E,
+                    n = jsonWebKey.N,
+                    x5c = jsonWebKey.X5c is { Count: > 0 } ? jsonWebKey.X5c.ToArray() : null,
+                    alg = jsonWebKey.Alg,
+                    crv = jsonWebKey.Crv,
+                    x = jsonWebKey.X,
+                    y = jsonWebKey.Y
+                };
+            default:
+                return null;
+        }
 
-            if (securityKey is not null && _activeKeys.Contains(securityKey))
-            {
-                return true;
-            }
-
-            return !string.IsNullOrEmpty(keyId) && _activeKeyIds.Contains(keyId);
+        Models.JsonWebKey Complete(Models.JsonWebKey webKey)
+        {
+            webKey.use = "sig";
+            webKey.kid = key.Key.KeyId;
+            webKey.alg = key.SigningAlgorithm;
+            return webKey;
         }
     }
+
+    private static Models.JsonWebKey CreateRsaJsonWebKey(RSAParameters parameters) => new()
+    {
+        kty = "RSA",
+        e = Encode(parameters.Exponent),
+        n = Encode(parameters.Modulus)
+    };
+
+    private static Models.JsonWebKey CreateECDsaJsonWebKey(ECParameters parameters) => new()
+    {
+        kty = "EC",
+        x = Encode(parameters.Q.X),
+        y = Encode(parameters.Q.Y),
+        crv = CryptoHelper.GetCrvValueFromCurve(parameters.Curve)
+    };
+
+    private static string Encode(byte[] value) =>
+        value is { Length: > 0 } ? System.Buffers.Text.Base64Url.EncodeToString(value) : null;
+
+    /// <summary>
+    /// Returns the name of the first required JWK field that is missing or empty, or <c>null</c> if the key is complete.
+    /// </summary>
+    private static string FindMissingJwkField(Models.JsonWebKey key) => key.kty switch
+    {
+        null or "" => "kty",
+        "RSA" => FirstMissing(("e", key.e), ("n", key.n)),
+        "EC" => FirstMissing(("crv", key.crv), ("x", key.x), ("y", key.y)),
+        _ => null
+    };
+
+    private static string FirstMissing(params (string Name, string Value)[] fields) =>
+        fields.FirstOrDefault(f => string.IsNullOrEmpty(f.Value)).Name;
+
+    private static string DisplayKid(string kid) => string.IsNullOrEmpty(kid) ? "(no kid)" : kid;
 }
